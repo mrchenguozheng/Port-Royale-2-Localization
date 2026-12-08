@@ -171,10 +171,14 @@ def build_pack(langs, stage, log, default_lang, version=""):
     out = os.path.join(stage, DATA_DIR, "packs")
     os.makedirs(out, exist_ok=True)
     from build_artifacts import compile_pack
+    import pack_versions
     for lang in langs:
-        log("编译语言包 %s（并集，版本 %s）…" % (lang, version or "未标注"))
+        # 每门语言可能已有自己的 pack 版本（语言补丁的版本线）；没有才用全局版本。
+        # 两边必须同一来源：否则同一份 ko 译文在全量包里报 1.0.0、在补丁里报 1.0.1。
+        pack_version = pack_versions.get(lang, version)
+        log("编译语言包 %s（并集，版本 %s）…" % (lang, pack_version or "未标注"))
         if compile_pack(lang, out, no_fonts=True, on_line=log, union=True,
-                        version=version) != 0:
+                        version=pack_version) != 0:
             raise RuntimeError("语言包编译失败：%s" % lang)
     # 发行包只带默认文件：活动 locale.ini 是玩家自己的选择，解压不该覆盖它。
     with open(os.path.join(out, "locale.default.ini"), "w",

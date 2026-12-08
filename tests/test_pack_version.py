@@ -149,8 +149,12 @@ class TestReaderMatchesWriter(unittest.TestCase):
         path = os.path.join(ROOT, "src", "tools", "pack", "make_release.py")
         with open(path, encoding="utf-8") as fh:
             text = fh.read()
-        self.assertIn("version=version", text,
-                      "make_release 必须把发行版本传给 compile_pack")
+        # 语言包版本以 src/pack-versions.toml 为准（语言补丁的版本线），
+        # 没登记的语言才回退到全局发行版本。
+        self.assertIn("pack_versions.get(lang", text,
+                      "make_release 必须优先用每门语言自己的 pack 版本")
+        self.assertIn("version=pack_version", text,
+                      "make_release 必须把 pack 版本传给 compile_pack")
 
 
 if __name__ == "__main__":

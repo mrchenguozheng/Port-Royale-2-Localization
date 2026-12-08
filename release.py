@@ -14,11 +14,14 @@ import re
 import shutil
 import subprocess
 import sys
+import tomllib
 
 REPO = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(REPO, "src")
 FONT_DIR = os.path.join(REPO, "assets", "fonts", "noto")
 MAKE_RELEASE = os.path.join(SRC, "tools", "pack", "make_release.py")
+MAKE_PATCH = os.path.join(SRC, "tools", "pack", "make_patch.py")
+COMPILE_PACK = os.path.join(SRC, "tools", "pack", "compile_pack.py")
 CHECK_FONTS = os.path.join(SRC, "tools", "font", "fetch_noto_fonts.py")
 CONFIG_CHECK = os.path.join(SRC, "tools", "config_check.py")
 LANG_FILE = os.path.join(SRC, "release-languages.txt")
@@ -101,6 +104,87 @@ def sha256(path):
     return h.hexdigest().upper()
 
 
+def pack_version_of(lang, fallback=""):
+    """取 `src/pack-versions.toml` 里这门语言的 pack 版本；没有就用发行版本。
+
+    语言包版本与全局发行版本是两条线：程序没变、只改译文时只动前者，
+    补丁文件名与包头都跟着它走。
+    """
+    try:
+        with open(os.path.join(SRC, "pack-versions.toml"), "rb") as fh:
+            table = tomllib.load(fh).get("versions") or {}
+    except (OSError, tomllib.TOMLDecodeError):
+        return fallback.lstrip("v")
+    value = str(table.get(lang) or "").strip()
+    if not value:
+        return fallback.lstrip("v")
+    return value.lstrip("v")
+
+
+def packs_only(version, langs, out_dir, commit, dirty):
+    """只出语言补丁：编译语言包 → 打 PR2-patch-*.zip → 写 index 与 release.json。"""
+    stage = os.path.join(REPO, "build", "runtime")
+    packs_dir = os.path.join(stage, "PR2Localization", "packs")
+    os.makedirs(packs_dir, exist_ok=True)
+
+    print("\n[release] 1/2 编译语言包（不构建运行时、不打包字体）")
+    for lang in langs:
+        ver = pack_version_of(lang, version)
+        print("[release]   %s → pack %s" % (lang, ver))
+        if run([sys.executable, COMPILE_PACK, "--lang", lang, "--out", packs_dir,
+                "--no-fonts", "--version", ver]) != 0:
+            die("语言包编译失败：%s" % lang)
+
+    print("\n[release] 2/2 打语言补丁")
+    cmd = [sys.executable, MAKE_PATCH, "--out", out_dir, "--from-stage", stage]
+    for lang in langs:
+        cmd += ["--lang", lang]
+    if run(cmd) != 0:
+        die("生成语言补丁失败。")
+
+    zips = sorted(os.path.join(out_dir, n) for n in os.listdir(out_dir)
+                  if n.startswith("PR2-patch-") and n.endswith(".zip"))
+    if not zips:
+        die("没有找到生成的补丁：%s" % os.path.join(out_dir, "PR2-patch-*.zip"))
+
+    artifacts = [{"file": os.path.basename(z), "sha256": sha256(z),
+                  "size": os.path.getsize(z)} for z in zips]
+    with open(os.path.join(out_dir, "SHA256SUMS.txt"), "w",
+              encoding="utf-8", newline="\n") as fh:
+        for item in artifacts:
+            fh.write("%s  %s\n" % (item["sha256"], item["file"]))
+
+    index_path = os.path.join(out_dir, "patch-index.json")
+    try:
+        with open(index_path, encoding="utf-8") as fh:
+            index = json.load(fh)
+    except (OSError, json.JSONDecodeError):
+        index = {}
+    meta = {
+        "mode": "packs",
+        "version": version,
+        "commit": commit,
+        "dirty": dirty,
+        "runtime_version": index.get("runtime_version"),
+        "patches": index.get("patches") or [],
+        "changed": index.get("changed") or [],
+        "generated_at": datetime.datetime.now(datetime.timezone.utc)
+        .strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    with open(os.path.join(out_dir, "release.json"), "w",
+              encoding="utf-8", newline="\n") as fh:
+        json.dump(meta, fh, ensure_ascii=False, indent=2)
+        fh.write("\n")
+
+    print("\n[release] 已生成语言补丁：")
+    for item in artifacts:
+        print("  %s  (%.1f KB)" % (item["file"], item["size"] / 1024.0))
+    print("  " + os.path.join(out_dir, "patch-index.json"))
+    print("  " + os.path.join(out_dir, "release.json"))
+    print("\n[release] 说明：补丁只含 packs\\<语言>.txt，挂到已有 Release 上即可。")
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description="构建 PR2 发行包")
     parser.add_argument("--version", required=True)
@@ -110,6 +194,9 @@ def main():
     parser.add_argument("--fonts", choices=["auto", "noto", "config", "none"],
                         default="auto")
     parser.add_argument("--skip-injector", action="store_true")
+    parser.add_argument("--packs-only", action="store_true",
+                        help="只出语言补丁（PR2-patch-<语言>-<版本>.zip）："
+                             "不构建运行时、不打包字体，供程序未变、只改译文时使用")
     parser.add_argument("--no-font-cache", action="store_true")
     parser.add_argument("--tag", action="store_true")
     parser.add_argument("--push", action="store_true")
@@ -157,11 +244,20 @@ def main():
         die("没有发行语言。")
     assert_languages(langs)
 
-    # 字体必须在仓库里，且在编译注入器之前确认。
-    print("[release] 检查仓库字体")
-    print("$ python src/tools/font/fetch_noto_fonts.py --no-system")
-    if run([sys.executable, CHECK_FONTS, "--no-system"]) != 0:
-        die("Noto 源字体缺失：assets/fonts/noto 必须带齐 src/fonts-sources.toml 列出的文件。")
+    if args.packs_only and (args.tag or args.push):
+        die("语言补丁不进 tag：tag 一条版本线对应一次运行时发行。"
+            "语言补丁出完后挂到已有 Release 上，或用 --version 复用该 tag。")
+
+    if args.packs_only:
+        # 只出语言补丁：不查字体、不编注入器、不碰全量包。
+        print("[release] 模式：只出语言补丁（--packs-only）")
+    else:
+        # 字体必须在仓库里，且在编译注入器之前确认。
+        print("[release] 检查仓库字体")
+        print("$ python src/tools/font/fetch_noto_fonts.py --no-system")
+        if run([sys.executable, CHECK_FONTS, "--no-system"]) != 0:
+            die("Noto 源字体缺失：assets/fonts/noto 必须带齐 "
+                "src/fonts-sources.toml 列出的文件。")
 
     out_dir = args.out if os.path.isabs(args.out) else os.path.join(REPO, args.out)
     os.makedirs(out_dir, exist_ok=True)
@@ -169,8 +265,9 @@ def main():
         path = os.path.join(out_dir, name)
         if os.path.isdir(path) and re.match(r"PR2-.*-v", name):
             shutil.rmtree(path)
-        elif os.path.isfile(path) and re.match(
-                r"PR2-.*-%s\.zip$" % re.escape(version), name):
+        elif os.path.isfile(path) and (
+                re.match(r"PR2-.*-%s\.zip$" % re.escape(version), name)
+                or name.startswith("PR2-patch-")):
             os.remove(path)
 
     print("[release] 版本：%s" % version)
@@ -184,6 +281,9 @@ def main():
     print("\n[release] 0/2 检查语言配置")
     if run([sys.executable, CONFIG_CHECK]) != 0:
         die("语言配置检查失败。")
+
+    if args.packs_only:
+        return packs_only(version, langs, out_dir, commit, dirty)
 
     if not args.skip_injector:
         print("\n[release] 1/2 构建注入器")

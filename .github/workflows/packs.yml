@@ -1,0 +1,82 @@
+name: Language packs
+
+# 只出语言补丁：程序（宿主代理、启动器、font-map）没变、只改译文时用。
+# 不构建 Rust、不打包字体，产物是 PR2-patch-<语言>-<版本>.zip，几百 KB。
+#
+# 触发：手动。给一个已存在的发行版本号（用于 release.json 追溯），
+# 可选限定语言；不给就是 src/release-languages.txt 里的全部门（只出变了的）。
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Base release version, for example v1.0.0"
+        required: true
+        default: "v1.0.0"
+      langs:
+        description: "Languages (comma separated, empty = all changed)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packs
+  cancel-in-progress: false
+
+env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: "utf-8"
+
+jobs:
+  packs:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: requirements-ci.txt
+
+      - name: Install Python dependencies
+        shell: pwsh
+        run: python -m pip install --disable-pip-version-check -r requirements-ci.txt
+
+      - name: Build language patches
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_LANGS: ${{ inputs.langs }}
+        run: |
+          # 语言集合：给了就按给的出，没给就走全量语言表（make_patch --all）。
+          $args = @("release.py", "--version", $env:INPUT_VERSION, "--packs-only", "--no-pause")
+          if ($env:INPUT_LANGS) {
+            foreach ($lang in ($env:INPUT_LANGS -split ',')) {
+              $lang = $lang.Trim()
+              if ($lang) { $args += @("--lang", $lang) }
+            }
+          }
+          python @args
+          if ($LASTEXITCODE -ne 0) { throw "语言补丁出包失败（exit $LASTEXITCODE）" }
+
+      - name: Show patch index
+        shell: pwsh
+        run: |
+          Get-Content -LiteralPath "dist/patch-index.json" | Write-Host
+          Get-Content -LiteralPath "dist/SHA256SUMS.txt" | ForEach-Object { Write-Host $_ }
+
+      - name: Upload language patches
+        uses: actions/upload-artifact@v7
+        with:
+          name: PR2-patches-${{ inputs.version }}
+          path: |
+            dist/PR2-patch-*.zip
+            dist/SHA256SUMS.txt
+            dist/patch-index.json
+            dist/release.json
+          if-no-files-found: error
