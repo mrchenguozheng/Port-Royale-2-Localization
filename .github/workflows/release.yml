@@ -29,8 +29,8 @@ env:
 jobs:
   release:
     runs-on: windows-latest
-    # 全分组出包（7 个 zip），给足但别无限等候。
-    timeout-minutes: 60
+    # 全分组出包（7 个 zip），给足但别无限等候；冷缓存时 Rust + 7 组字体也要十几分钟。
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
         with:
@@ -54,6 +54,25 @@ jobs:
       - name: Install Python dependencies
         shell: pwsh
         run: python -m pip install --disable-pip-version-check -r requirements-ci.txt
+
+      # 出包前先过一遍和 CI 同一套静态检查：tag 打在 CI 红的提交上时，
+      # 这里就直接停，不会把有问题的译文做成正式资产。
+      - name: Static checks
+        id: check
+        shell: pwsh
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'release-check.log'
+          python check.py --no-pause --jobs 4 *>&1 | Tee-Object -FilePath $log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            foreach ($line in (Get-Content $log -Tail 60)) {
+              if ($line -match '失败：|^ERROR:|^FAIL:|^E\d+|^W\d+') { "::error::$line" }
+            }
+            "--- release-check.log 尾部 ---"
+            Get-Content $log -Tail 15
+            "::error::静态检查未过（exit $code），不出包。"
+            exit $code
+          }
 
       - name: Derive version
         shell: pwsh
@@ -180,11 +199,14 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: PR2-${{ env.VERSION }}
+          # 只收本次版本的发行包：通配 dist/*.zip 会把同目录下的 PR2-patch-*.zip
+          # （语言补丁，命名不带 v）一起卷进来。
           path: |
-            dist/*.zip
+            dist/PR2-*-${{ env.VERSION }}.zip
             dist/SHA256SUMS.txt
             dist/release.json
           if-no-files-found: error
+          retention-days: 14
 
       - name: Create draft GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -195,6 +217,6 @@ jobs:
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
-            dist/*.zip
+            dist/PR2-*-${{ env.VERSION }}.zip
             dist/SHA256SUMS.txt
             dist/release.json
