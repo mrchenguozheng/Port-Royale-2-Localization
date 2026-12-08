@@ -67,6 +67,8 @@ src/tools/
 | `pack/build_artifacts.py` | 构建语言包产物的统一入口（编译 + 字体 + 清单） |
 | `pack/pack_delta.py` | 相对上一次发行（`v*`）统计译文条目的增、改、删；出包时给 README 与清单用 |
 | `pack/make_release.py` | 按语言、按 GOG/Steam 入口生成发行 zip（`union=True`，两个 zip 共用同一份并集包） |
+| `pack/pack_versions.py` | 每门语言的语言包版本（读 `src/pack-versions.toml`）；全量包与语言补丁共用这一份 |
+| `pack/make_patch.py` | 只含 `packs/<语言>.txt` 的语言补丁 `PR2-patch-<语言>-<版本>.zip` + `patch-index.json` |
 | `pack/release_manifest.py` | 生成并校验发行包根目录的 `manifest.json` |
 | `pack/release_version.py` | 发行版本号与发行语言集的唯一口径 |
 | `pack/build_time.py` | 「哪个时间」的唯一来源（可复现构建用） |
