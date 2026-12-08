@@ -5,6 +5,9 @@ name: Language packs
 #
 # 触发：手动。给一个已存在的发行版本号（用于 release.json 追溯），
 # 可选限定语言；不给就是 src/release-languages.txt 里的全部门（只出变了的）。
+#
+# 出完默认把补丁挂到**已有的**同名 Release 资产里（draft 也可以），
+# 不新建 Release、不动 tag、不覆盖原有 zip；没有对应 Release 时只留 artifact。
 on:
   workflow_dispatch:
     inputs:
@@ -16,9 +19,14 @@ on:
         description: "Languages (comma separated, empty = all changed)"
         required: false
         default: ""
+      attach:
+        description: "Upload patches to the existing release assets"
+        type: boolean
+        required: false
+        default: true
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: packs
@@ -69,6 +77,28 @@ jobs:
         run: |
           Get-Content -LiteralPath "dist/patch-index.json" | Write-Host
           Get-Content -LiteralPath "dist/SHA256SUMS.txt" | ForEach-Object { Write-Host $_ }
+
+      - name: Attach patches to release
+        if: ${{ inputs.attach }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          # 只往已有 Release 加资产：不建 Release、不改 tag、不碰原有 zip。
+          # 没有同名 Release 就跳过，不把工作流判失败（补丁仍在 artifact 里）。
+          gh release view $env:INPUT_VERSION --json tagName *> $null
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::warning::没有 $env:INPUT_VERSION 的 Release，补丁只留在 artifact：PR2-patches-$env:INPUT_VERSION"
+            exit 0
+          }
+          $files = @(Get-ChildItem -Path "dist\PR2-patch-*.zip")
+          if ($files.Count -eq 0) { throw "dist 下没有 PR2-patch-*.zip，无法挂载" }
+          foreach ($f in $files) {
+            gh release upload $env:INPUT_VERSION $f.FullName --clobber
+            if ($LASTEXITCODE -ne 0) { throw "挂载失败：$($f.Name)" }
+          }
+          gh release view $env:INPUT_VERSION --json assets --jq '.assets[].name' | Write-Host
 
       - name: Upload language patches
         uses: actions/upload-artifact@v7
